@@ -36,7 +36,7 @@ func TestReadPumpAndThermostatStates(t *testing.T) {
 		case "/api/states/" + flowID:
 			body = `{"entity_id":"` + flowID + `","state":"2.78216433525085","attributes":{"unit_of_measurement":"m³/h"}}`
 		case "/api/states/" + zoneID:
-			body = `{"entity_id":"` + zoneID + `","state":"heat","attributes":{"hvac_action":"idle","current_temperature":68}}`
+			body = `{"entity_id":"` + zoneID + `","state":"heat","attributes":{"hvac_action":"idle","current_temperature":68,"temperature":77}}`
 		case "/api/states/" + modeID:
 			body = `{"entity_id":"` + modeID + `","state":"heat","attributes":{}}`
 		case "/api/states/" + missingID:
@@ -67,7 +67,7 @@ func TestReadPumpAndThermostatStates(t *testing.T) {
 		if !flow.HasValue || flow.Unit != "m³/h" || math.Abs(flow.Value-2.782164) > .00001 {
 			t.Errorf("pump flow = %+v", flow)
 		}
-		if zone.Action != "idle" || !zone.HasValue || zone.Value != 20 {
+		if zone.Action != "idle" || !zone.HasValue || zone.Value != 20 || zone.Setpoint == nil || *zone.Setpoint != 25 {
 			t.Errorf("zone = %+v", zone)
 		}
 		if missing.ID != missingID || missing.Available || mode.Action != "" {

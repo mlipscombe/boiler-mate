@@ -35,6 +35,7 @@ type Reading struct {
 	ID, Name, Action, Unit string
 	Available, HasValue    bool
 	Value                  float64
+	Setpoint               *float64
 	At                     time.Time
 }
 
@@ -45,6 +46,7 @@ type state struct {
 		Name        string   `json:"friendly_name"`
 		Action      string   `json:"hvac_action"`
 		Temperature *float64 `json:"current_temperature"`
+		Setpoint    *float64 `json:"temperature"`
 		Unit        string   `json:"unit_of_measurement"`
 		TempUnit    string   `json:"temperature_unit"`
 	} `json:"attributes"`
@@ -61,11 +63,16 @@ func (s state) reading(defaultTempUnit string, now time.Time) Reading {
 			}
 		}
 		r.Unit = "°C"
-		if value := s.Attributes.Temperature; r.Available && value != nil {
-			unit := s.Attributes.TempUnit
-			if unit == "" {
-				unit = defaultTempUnit
+		unit := s.Attributes.TempUnit
+		if unit == "" {
+			unit = defaultTempUnit
+		}
+		if value := s.Attributes.Setpoint; r.Available && value != nil {
+			if target, valid := temperature(*value, unit); valid {
+				r.Setpoint = &target
 			}
+		}
+		if value := s.Attributes.Temperature; r.Available && value != nil {
 			r.Value, r.HasValue = temperature(*value, unit)
 		}
 		return r

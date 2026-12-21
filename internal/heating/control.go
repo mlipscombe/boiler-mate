@@ -244,6 +244,9 @@ func (c *Control) updateInputs() {
 		if c.dashboardReadings && spec.RoomTemperature.Topic != "" {
 			topics = append(topics, spec.RoomTemperature.Topic)
 		}
+		if c.dashboardReadings && spec.Setpoint.Topic != "" {
+			topics = append(topics, spec.Setpoint.Topic)
+		}
 		for _, source := range spec.Availability {
 			topics = append(topics, source.Topic)
 		}

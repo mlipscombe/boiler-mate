@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -365,6 +366,47 @@ func nextAt(c *Control, now time.Time) command {
 }
 
 func pointer(value float64) *float64 { return &value }
+
+func TestDashboardHeatingSetpoints(t *testing.T) {
+	const node = "zwave/Dining_Room/Downstairs_Thermostat"
+	const operating = node + "/thermostat_operating_state/endpoint_0/state"
+	const target = node + "/thermostat_setpoint/endpoint_0/setpoint/1"
+	const gateway = "zwave/_CLIENTS/ZWAVE_GATEWAY-broker/status"
+	c := New(t.TempDir(), "test", slog.Default(), Options{DashboardReadings: true, ThermostatUnit: "F"})
+	settings := c.Snapshot().Settings
+	settings.Unit, settings.Thermostats = "C", []string{operating, north}
+	if err := c.Set(settings); err != nil {
+		t.Fatal(err)
+	}
+	var topics []string
+	c.Watch(func(subscriptions []string) { topics = subscriptions })
+	c.Receive(gateway, []byte("true"), true)
+	c.Receive(operating, []byte(`{"value":1}`), true)
+	c.Receive(gateway, []byte("true"), true)
+	c.Receive(node+"/status", []byte("true"), true)
+	c.Receive("zwave/driver/status", []byte("true"), true)
+	c.Receive(north, []byte(`{"act_t":"room","act_tpl":"{{ value_json.action }}","temp_stat_t":"room","temp_stat_tpl":"{{ value_json.target }}","temp_unit":"C"}`), true)
+	if !slices.Contains(topics, target) {
+		t.Fatal("missing heating setpoint subscription")
+	}
+	c.Receive(target, []byte(`{"value":68}`), true)
+	c.Receive("room", []byte(`{"action":"idle","target":21.5}`), true)
+	zones := c.DashboardInputs(time.Now()).Thermostats
+	if zones[0].Setpoint == nil || *zones[0].Setpoint != 20 || zones[0].Temperature != nil || zones[1].Setpoint != nil {
+		t.Fatalf("unexpected targets or room reading: %+v", zones)
+	}
+	c.Receive(target, []byte(`{"value":"unavailable"}`), false)
+	c.Receive("room", []byte(`{"action":"heating"}`), false)
+	zones = c.DashboardInputs(time.Now()).Thermostats
+	if zones[0].Setpoint != nil || zones[0].Action != "heating" || zones[1].Setpoint == nil || *zones[1].Setpoint != 21.5 {
+		t.Fatalf("unexpected active targets: %+v", zones)
+	}
+	c.Receive(target, []byte(`{"value":22,"unit":"°C"}`), false)
+	c.Receive(node+"/status", []byte("false"), false)
+	if c.DashboardInputs(time.Now()).Thermostats[0].Setpoint != nil {
+		t.Fatal("offline thermostat retained a target")
+	}
+}
 
 func TestDashboardReadsUnselectedInputs(t *testing.T) {
 	c := New(t.TempDir(), "test", slog.New(slog.NewTextHandler(io.Discard, nil)), Options{

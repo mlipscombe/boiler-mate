@@ -38,6 +38,7 @@ func (c *Control) ObserveHomeAssistant(readings []hass.Reading) {
 		if reading.Available {
 			in.polledStatus = "online"
 			in.action = reading.Action
+			in.setpoint = reading.Setpoint
 			if reading.Action != "" {
 				in.actionAt, in.actionLive = reading.At, true
 			}

@@ -68,6 +68,7 @@ type inputSpec struct {
 	ID, Name, Kind, Unit string
 	Value                valueSource
 	RoomTemperature      valueSource
+	Setpoint             valueSource
 	Availability         []availabilitySource
 	Mode                 string
 	ExpireAfter          time.Duration
@@ -134,6 +135,7 @@ func readInput(id, kind string, payload discoveryPayload) (inputSpec, bool) {
 		input.Kind = thermostat
 		input.Value, err = readValueSource(base, payload.str("action_topic", "act_t"), payload.str("action_template", "act_tpl"), true)
 		input.RoomTemperature, _ = readTemperatureSource(base, payload.str("current_temperature_topic", "curr_temp_t"), payload.str("current_temperature_template", "curr_temp_tpl"))
+		input.Setpoint, _ = readTemperatureSource(base, payload.str("temperature_state_topic", "temp_stat_t"), payload.str("temperature_state_template", "temp_stat_tpl"))
 		input.Unit = strings.TrimPrefix(payload.str("temperature_unit", "temp_unit"), "°")
 		if input.Unit != "" {
 			input.Unit = "°" + input.Unit

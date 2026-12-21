@@ -133,9 +133,19 @@
   .overview-weather > div { @apply grid gap-0.5; }
   .overview-weather span { @apply text-sm font-semibold; }
   .overview-weather small { @apply text-xs font-medium text-muted; }
-  .overview-zones-grid { @apply grid grid-cols-2 gap-2.5 lg:grid-cols-4; }
-  .overview-zone { @apply grid min-w-0 content-start gap-1.5 rounded-md border border-border bg-rail p-3; }
-  .overview-zone h3 { @apply text-sm leading-snug font-semibold break-words; }
+  .overview-zones-grid { @apply grid grid-cols-1 gap-2.5 min-[29rem]:grid-cols-2 min-[69rem]:grid-cols-4; }
+  .overview-zone {
+    @apply grid min-w-0 content-start gap-1.5 rounded-md border border-border bg-rail p-3;
+    @apply min-[29rem]:row-span-3 min-[29rem]:grid-rows-subgrid;
+  }
+  .overview-zone > header { @apply flex items-start justify-between gap-2; }
+  .overview-zone h3 { @apply min-w-0 text-sm leading-snug font-semibold break-words; }
+  .zone-media { @apply inline-flex shrink-0 items-center gap-1 text-xs leading-5 font-semibold whitespace-nowrap text-accent; }
+  @media (width < 29rem) {
+    .overview-zone { @apply grid-cols-[auto_1fr] items-center; }
+    .overview-zone > header { @apply col-span-2; }
+    .overview-zone-action { @apply justify-self-end; }
+  }
   .zone-temperature { @apply text-2xl leading-tight font-semibold tracking-tight whitespace-nowrap; }
   .zone-temperature small { @apply ml-1 text-xs font-medium tracking-normal text-muted; }
   .overview-zone-action { @apply flex items-center gap-1.5 text-xs font-medium leading-snug text-muted; }

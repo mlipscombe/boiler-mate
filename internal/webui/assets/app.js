@@ -86,6 +86,7 @@ const demandTime = new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeSty
 const shorttime = new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'});
 const numeric = new Intl.NumberFormat(undefined,{maximumFractionDigits:2});
 const decimalTenths = new Intl.NumberFormat(undefined,{minimumFractionDigits:1,maximumFractionDigits:1});
+const setpointFormat = new Intl.NumberFormat(undefined,{maximumFractionDigits:1});
 const main = document.querySelector('main');
 const chartRenderers = new Map();
 let status = {data:{},online:false,control:false};
@@ -381,13 +382,16 @@ function renderOverviewHeating(target,heating) {
   const actions={heating:'Calling for heat',idle:'Idle',off:'Off',cooling:'Cooling',
     fan:'Fan only',drying:'Drying',preheating:'Preheating',defrosting:'Defrosting'};
   const zones=thermostats.map(zone=>{
-    const active=zone.action==='heating';
+    const active=zone.action==='heating' && zone.availability!=='offline';
     const action=zone.availability==='offline'?'Offline':actions[zone.action]??'Waiting for state';
+    const target=active && Number.isFinite(zone.setpoint) ? ' → '+setpointFormat.format(zone.setpoint)+'°'+unit : '';
     return dom('li',{class:'overview-zone','data-calling':active?'true':null},
-      dom('h3',{},zone.name), reading(zone.temperature),
-      dom('span',{class:'overview-zone-action'},dom('span',{class:'indicator','aria-hidden':'true'}),action),
-      Number.isFinite(zone.mediaTemperature) && dom('span',{class:'muted'},
-        'Media temperature ',decimalTenths.format(zone.mediaTemperature)+'°'+unit));
+      dom('header',{},dom('h3',{},zone.name),
+        Number.isFinite(zone.mediaTemperature) && dom('span',{class:'zone-media',title:'Media temperature'},
+          dom('img',{src:'/water-temperature.svg',alt:'Media temperature',width:18,height:18}),
+          decimalTenths.format(zone.mediaTemperature)+'°'+unit)),
+      reading(zone.temperature),
+      dom('span',{class:'overview-zone-action'},dom('span',{class:'indicator','aria-hidden':'true'}),action+target));
   });
   const link=thermostats.length ? dom('a',{class:'home-link',href:'#zones'},'Manage Zones') :
     dom('a',{class:'home-link',href:'#outdoor-climate'},'Manage Outdoor Climate');

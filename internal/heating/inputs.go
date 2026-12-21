@@ -17,6 +17,7 @@ type input struct {
 	actionLive     bool
 	actionSourceAt time.Time
 	celsius        float64
+	setpoint       *float64
 }
 
 func newInput(spec inputSpec) *input {
@@ -73,6 +74,7 @@ func (in *input) receive(topic string, payload []byte, retained bool, now time.T
 	}
 	current := in.availabilityState()
 	if previous != "offline" && current == "offline" {
+		in.setpoint = nil
 		in.at, in.action = time.Time{}, ""
 		in.actionAt, in.actionLive = time.Time{}, false
 		in.actionSourceAt = time.Time{}
@@ -105,6 +107,14 @@ func (in *input) receive(topic string, payload []byte, retained bool, now time.T
 				}
 			}
 		}
+		if target := in.spec.Setpoint; target.Topic == topic && topic != "" {
+			if value, ok := target.value(payload); ok || len(payload) == 0 {
+				in.setpoint = nil
+				if temp, valid := temperatureValue(in.temperatureUnit(payload), value); valid {
+					in.setpoint = &temp
+				}
+			}
+		}
 		source = in.spec.RoomTemperature
 	}
 	if source.Topic != topic {
@@ -114,6 +124,14 @@ func (in *input) receive(topic string, payload []byte, retained bool, now time.T
 	if !ok {
 		return
 	}
+	if celsius, ok := temperatureValue(in.temperatureUnit(payload), value); ok {
+		in.celsius, in.at = celsius, now
+	} else if value == "None" || value == "null" || value == "unavailable" || value == "unknown" || value == "" {
+		in.at = time.Time{}
+	}
+}
+
+func (in *input) temperatureUnit(payload []byte) string {
 	unit := in.spec.Unit
 	if in.spec.ZWave {
 		var message struct {
@@ -131,11 +149,7 @@ func (in *input) receive(topic string, payload []byte, retained bool, now time.T
 			}
 		}
 	}
-	if celsius, ok := temperatureValue(unit, value); ok {
-		in.celsius, in.at = celsius, now
-	} else if value == "None" || value == "null" || value == "unavailable" || value == "unknown" || value == "" {
-		in.at = time.Time{}
-	}
+	return unit
 }
 
 func (in *input) currentAction() string {

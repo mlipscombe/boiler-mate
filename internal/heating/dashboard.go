@@ -9,6 +9,7 @@ type DashboardThermostat struct {
 	Action           string   `json:"action,omitempty"`
 	Availability     string   `json:"availability,omitempty"`
 	Temperature      *float64 `json:"temperature,omitempty"`
+	Setpoint         *float64 `json:"setpoint,omitempty"`
 }
 
 type DashboardInputs struct {
@@ -39,6 +40,10 @@ func (c *Control) DashboardInputs(now time.Time) *DashboardInputs {
 			name = zwaveThermostat(id, node, endpoint).Name
 		}
 		zone := DashboardThermostat{ID: id, Name: name, Action: in.currentAction(), Availability: in.availabilityState()}
+		if zone.Action == "heating" && in.setpoint != nil {
+			value := c.Settings.displayTemperature(*in.setpoint)
+			zone.Setpoint = &value
+		}
 		if temp, ok := in.currentTemperature(now, 0); ok {
 			value := c.Settings.displayTemperature(temp)
 			zone.Temperature = &value
