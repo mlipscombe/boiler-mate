@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"reflect"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/mlipscombe/boiler-mate/internal/heating"
@@ -55,6 +56,23 @@ func (ui *UI) statusSnapshot(telemetryOnly bool) (dashboardStatus, <-chan struct
 	}
 	ui.mu.RLock()
 	defer ui.mu.RUnlock()
+	// Use the same live HA snapshot as the zone charts. Missing readings
+	// disappear on the next poll instead of falling back to historical data.
+	if ha := ui.snapshots[homeAssistantGroup]; inputs != nil && now.Sub(ha.At) < 45*time.Second {
+		for i := range inputs.Thermostats {
+			zone := &inputs.Thermostats[i]
+			signal := ui.pumpZones[zone.ID].Temperature
+			if ui.haSignals[signal].Unit != "°C" {
+				continue
+			}
+			if temp, ok := number(ha.Values[strings.TrimPrefix(signal, homeAssistantGroup+".")]); ok {
+				if inputs.Unit == "F" {
+					temp = temp*9/5 + 32
+				}
+				zone.MediaTemperature = &temp
+			}
+		}
+	}
 	if inputs != nil && inputs.OutdoorTemperature == nil {
 		if temp, ok := controllerOutdoorReading(now, ui.outdoorWeatherFahrenheit, ui.snapshots["advanced_data"], ui.snapshots["operating_data"]); ok {
 			if inputs.Unit == "F" {

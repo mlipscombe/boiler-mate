@@ -60,12 +60,16 @@ func (ui *UI) putZonePump(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	assigned := pump.Temperature != "" || pump.Flow != ""
-	if assigned != ui.pumpZones[pump.Zone] {
-		if assigned {
-			ui.pumpZones[pump.Zone] = true
-		} else {
-			delete(ui.pumpZones, pump.Zone)
-		}
+	ui.mu.Lock()
+	_, wasAssigned := ui.pumpZones[pump.Zone]
+	if assigned {
+		ui.pumpZones[pump.Zone] = pump
+	} else {
+		delete(ui.pumpZones, pump.Zone)
+	}
+	ui.signalChange()
+	ui.mu.Unlock()
+	if assigned != wasAssigned {
 		ui.watchPumpDemand()
 	}
 	writeJSON(w, pump)

@@ -81,6 +81,11 @@ func (s state) reading(defaultTempUnit string, now time.Time) Reading {
 	case "m³/h":
 		r.Unit = "m³/h"
 		r.Value, r.HasValue = value, valid
+	case "ft³/min":
+		r.Unit = "m³/h"
+		// One international foot is exactly 0.3048 metres.
+		r.Value = value * (0.3048 * 0.3048 * 0.3048 * 60)
+		r.HasValue = valid && !math.IsInf(r.Value, 0)
 	case "L/min":
 		r.Unit = "m³/h"
 		r.Value, r.HasValue = value*.06, valid

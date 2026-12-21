@@ -77,3 +77,24 @@ func TestReadPumpAndThermostatStates(t *testing.T) {
 		t.Fatal("did not receive Home Assistant states")
 	}
 }
+
+func TestFlowUnits(t *testing.T) {
+	for _, tc := range []struct {
+		unit, value string
+		want        float64
+		valid       bool
+	}{
+		{"ft³/min", "1", 1.69901079552, true},
+		{"ft³/min", "0", 0, true},
+		{"m³/h", "1.97", 1.97, true},
+		{"ft³/min", "unavailable", 0, false},
+		{"ft³/min", "1.75e308", 0, false},
+	} {
+		s := state{ID: "sensor.pump_flow", State: tc.value}
+		s.Attributes.Unit = tc.unit
+		got := s.reading("", time.Now())
+		if got.Unit != "m³/h" || got.HasValue != tc.valid || tc.valid && math.Abs(got.Value-tc.want) > 1e-10 {
+			t.Errorf("%s %s: %+v", tc.value, tc.unit, got)
+		}
+	}
+}

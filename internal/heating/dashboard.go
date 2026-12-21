@@ -3,10 +3,12 @@ package heating
 import "time"
 
 type DashboardThermostat struct {
-	Name         string   `json:"name"`
-	Action       string   `json:"action,omitempty"`
-	Availability string   `json:"availability,omitempty"`
-	Temperature  *float64 `json:"temperature,omitempty"`
+	ID               string   `json:"-"`
+	MediaTemperature *float64 `json:"mediaTemperature,omitempty"`
+	Name             string   `json:"name"`
+	Action           string   `json:"action,omitempty"`
+	Availability     string   `json:"availability,omitempty"`
+	Temperature      *float64 `json:"temperature,omitempty"`
 }
 
 type DashboardInputs struct {
@@ -36,7 +38,7 @@ func (c *Control) DashboardInputs(now time.Time) *DashboardInputs {
 		} else if node, endpoint, ok := zwaveNode(id); ok {
 			name = zwaveThermostat(id, node, endpoint).Name
 		}
-		zone := DashboardThermostat{Name: name, Action: in.currentAction(), Availability: in.availabilityState()}
+		zone := DashboardThermostat{ID: id, Name: name, Action: in.currentAction(), Availability: in.availabilityState()}
 		if temp, ok := in.currentTemperature(now, 0); ok {
 			value := c.Settings.displayTemperature(temp)
 			zone.Temperature = &value

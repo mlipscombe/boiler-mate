@@ -53,7 +53,7 @@ type UI struct {
 	efficiencySession        int64
 	zoneDemand               demandRecorder
 	pumpMu                   sync.Mutex
-	pumpZones                map[string]bool
+	pumpZones                map[string]zonePump
 
 	settingsMu   sync.Mutex
 	mu           sync.RWMutex
@@ -103,7 +103,7 @@ func New(ctx context.Context, logger *slog.Logger, boiler controller, serial, da
 		efficiencySession:        time.Now().UnixNano(),
 		snapshots:                make(map[string]snapshot), lastSample: make(map[string]time.Time),
 		changed: make(chan struct{}), eventChanged: make(chan struct{}), lastState: lastState,
-		zoneDemand: newDemandRecorder(), pumpZones: make(map[string]bool),
+		zoneDemand: newDemandRecorder(), pumpZones: make(map[string]zonePump),
 	}
 	if ui.heating != nil {
 		pumps, err := store.zonePumps(ctx, serial)
@@ -111,7 +111,7 @@ func New(ctx context.Context, logger *slog.Logger, boiler controller, serial, da
 			return nil, errors.Join(fmt.Errorf("load zone pump assignments: %w", err), store.db.Close())
 		}
 		for _, pump := range pumps {
-			ui.pumpZones[pump.Zone] = true
+			ui.pumpZones[pump.Zone] = pump
 		}
 		ui.watchPumpDemand()
 	}

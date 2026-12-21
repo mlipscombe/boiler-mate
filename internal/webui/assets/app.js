@@ -385,7 +385,9 @@ function renderOverviewHeating(target,heating) {
     const action=zone.availability==='offline'?'Offline':actions[zone.action]??'Waiting for state';
     return dom('li',{class:'overview-zone','data-calling':active?'true':null},
       dom('h3',{},zone.name), reading(zone.temperature),
-      dom('span',{class:'overview-zone-action'},dom('span',{class:'indicator','aria-hidden':'true'}),action));
+      dom('span',{class:'overview-zone-action'},dom('span',{class:'indicator','aria-hidden':'true'}),action),
+      Number.isFinite(zone.mediaTemperature) && dom('span',{class:'muted'},
+        'Media temperature ',decimalTenths.format(zone.mediaTemperature)+'°'+unit));
   });
   const link=thermostats.length ? dom('a',{class:'home-link',href:'#zones'},'Manage Zones') :
     dom('a',{class:'home-link',href:'#outdoor-climate'},'Manage Outdoor Climate');
