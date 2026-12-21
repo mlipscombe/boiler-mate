@@ -133,6 +133,7 @@ func TestExternalHeatingWithMosquitto(t *testing.T) {
 		return heat && outside && !state.Settings.ZoneControl && !state.Settings.OutdoorControl && len(state.Settings.Thermostats) == 0
 	})
 	settings.ZoneControl, settings.OutdoorControl, settings.Thermostats = true, true, []string{thermostat}
+	settings.DropoutSeconds = 5
 	settings.OutdoorSensor = sensor + "#outdoor"
 	cutoff := 20.0
 	settings.StopAt = &cutoff
@@ -147,12 +148,21 @@ func TestExternalHeatingWithMosquitto(t *testing.T) {
 	}
 
 	checkToken(t, peer.Publish(availability, 1, true, "offline"))
-	waitHeating(t, "thermostat dropout grace", func() bool {
+	waitHeating(t, "boiler holding its state during a thermostat outage", func() bool {
 		state, _ := read()
-		return strings.Contains(state.Decision, "missing thermostat")
+		return strings.Contains(state.Decision, "waiting for all selected thermostats")
 	})
+	// Outlast both the outage grace and the normal ten-second idle check.
+	time.Sleep(11 * time.Second)
+	if got := device.WriteAttempts(); got != 0 {
+		t.Fatalf("thermostat outage caused %d control requests", got)
+	}
 	checkToken(t, peer.Publish(availability, 1, true, "online"))
 	checkToken(t, peer.Publish(action, 1, true, "heating"))
+	waitHeating(t, "stable demand from the recovered thermostat", func() bool {
+		state, _ := read()
+		return strings.Contains(state.Decision, "calling for heat")
+	})
 	checkToken(t, peer.Publish(reading, 1, true, "21"))
 	waitHeating(t, "outdoor stop request during a thermostat call", func() bool {
 		state, _ := read()
