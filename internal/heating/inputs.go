@@ -20,8 +20,36 @@ type input struct {
 	setpoint       *float64
 }
 
+type inputRecovery struct {
+	seen, missing bool
+	recoveredAt   time.Time
+}
+
+// A previously usable input must remain available through the grace period
+// before it can influence a new automatic command.
+func (r *inputRecovery) ready(now time.Time, known bool, grace time.Duration) bool {
+	if !known {
+		r.missing = r.seen
+		r.recoveredAt = time.Time{}
+		return false
+	}
+	if r.missing {
+		r.recoveredAt = now
+	}
+	r.seen, r.missing = true, false
+	return r.recoveredAt.IsZero() || now.Sub(r.recoveredAt) >= grace
+}
+
 func newInput(spec inputSpec) *input {
 	return &input{spec: spec, availability: make([]string, len(spec.Availability))}
+}
+
+func (in *input) recoveryGrace(grace time.Duration) time.Duration {
+	if in != nil && in.polledStatus != "" {
+		// A single successful poll must expire before it can qualify on its own.
+		return max(grace, in.spec.ExpireAfter)
+	}
+	return grace
 }
 
 func (in *input) availabilityState() string {
@@ -152,8 +180,8 @@ func (in *input) temperatureUnit(payload []byte) string {
 	return unit
 }
 
-func (in *input) currentAction() string {
-	if in.availabilityState() != "online" {
+func (in *input) currentAction(now time.Time) string {
+	if in.availabilityState() != "online" || in.spec.ExpireAfter > 0 && now.Sub(in.actionAt) >= in.spec.ExpireAfter {
 		return ""
 	}
 	return in.action

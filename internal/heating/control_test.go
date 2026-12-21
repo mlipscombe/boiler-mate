@@ -51,7 +51,7 @@ func TestThermostatDemandAndDropout(t *testing.T) {
 	c.Receive("north/action", []byte("heating"), true)
 	c.Receive("north/status", []byte("online"), false)
 	now := time.Now()
-	if action := c.active[north].currentAction(); action != "" {
+	if action := c.active[north].currentAction(now); action != "" {
 		t.Fatalf("recovered thermostat reused stale action %q", action)
 	}
 	if got := nextAt(c, now.Add(time.Minute)); got.key != "" {
@@ -68,10 +68,23 @@ func TestThermostatDemandAndDropout(t *testing.T) {
 		t.Fatalf("issued %+v while another thermostat demands heat", got)
 	}
 	c.Receive("south/action", []byte("idle"), false)
-	if got := nextAt(c, now.Add(3*time.Minute)); got.key != Stop {
-		t.Fatalf("after dropout and no demand = %+v, want stop", got)
+	if got := nextAt(c, now.Add(3*time.Minute)); got.key != "" {
+		t.Fatalf("issued %+v while the last demand from a thermostat is unknown", got)
 	}
-	c.LastPowerAt, c.LastPowerKey = now.Add(3*time.Minute), Stop
+	c.Receive("north/status", []byte("online"), false)
+	c.Receive("north/action", []byte("idle"), false)
+	if got := nextAt(c, now.Add(time.Minute)); got.key != "" {
+		t.Fatalf("issued %+v from a recovering thermostat", got)
+	}
+	ready := now.Add(3 * time.Minute)
+	if got := nextAt(c, ready); got.key != "" {
+		t.Fatalf("issued %+v before all thermostats had confirmed idle demand for ten seconds", got)
+	}
+	stopped := ready.Add(11 * time.Second)
+	if got := nextAt(c, stopped); got.key != Stop {
+		t.Fatalf("confirmed idle after thermostat recovery = %+v, want stop", got)
+	}
+	c.LastPowerAt, c.LastPowerKey = stopped, Stop
 	c.boiler = "OFF"
 	c.Receive("south/action", []byte("heating"), false)
 	if got := nextAt(c, now.Add(4*time.Minute)); got.key != "" {
@@ -105,8 +118,14 @@ func TestDiscoveryRemovalAndBrokerLoss(t *testing.T) {
 		t.Fatalf("issued %+v after disconnect using previous demand", got)
 	}
 	c.boiler = "ON"
-	if got := nextAt(c, time.Now().Add(3*time.Minute)); got.key != Stop {
-		t.Fatalf("after broker loss and grace = %+v, want stop", got)
+	if got := nextAt(c, time.Now().Add(3*time.Minute)); got.key != "" {
+		t.Fatalf("issued %+v after prolonged broker loss", got)
+	}
+	c.Receive(north, []byte(`{"action_topic":"north/action"}`), true)
+	c.Receive("north/action", []byte("idle"), true)
+	c.Disconnected()
+	if got := nextAt(c, time.Now().Add(3*time.Minute)); got.key != "" {
+		t.Fatalf("issued %+v after a brief broker reconnect reported idle", got)
 	}
 }
 
@@ -194,6 +213,40 @@ func TestOutdoorOnlyResumesItsOwnStopAfterRestart(t *testing.T) {
 	restarted.Observe("operating_data", map[string]any{"state_on": "OFF"})
 	if got := nextAt(restarted, time.Now().Add(3*time.Minute)); got.key != Start {
 		t.Fatalf("outdoor cutoff release after restart = %+v, want start", got)
+	}
+}
+
+func TestOutdoorSensorFlappingHoldsPower(t *testing.T) {
+	s := defaultSettings()
+	s.OutdoorControl, s.OutdoorSensor, s.StopAt = true, outdoor+"#outside", pointer(20.0)
+	c := newTestControl(t, s)
+	c.Receive(outdoor, []byte(`{"avty_t":"weather/status","cmps":{"outside":{"p":"sensor","dev_cla":"temperature","unit_of_meas":"°C","stat_t":"outside"}}}`), true)
+	c.Receive("weather/status", []byte("online"), true)
+	c.Receive("outside", []byte("21"), true)
+	c.boiler = "ON"
+	if got := nextAt(c, time.Now()); got.key != Stop {
+		t.Fatalf("fresh warm cutoff = %+v, want stop", got)
+	}
+
+	c.Receive("weather/status", []byte("offline"), false)
+	if got := nextAt(c, time.Now()); got.key != "" {
+		t.Fatalf("issued %+v using the stale warm cutoff", got)
+	}
+	c.OutdoorResume = true
+	c.boiler = "OFF"
+	c.Receive("weather/status", []byte("online"), false)
+	c.Receive("outside", []byte("17"), false)
+	if got := nextAt(c, time.Now().Add(time.Minute)); got.key != "" {
+		t.Fatalf("issued %+v using a brief cold reading after recovery", got)
+	}
+	c.Receive("weather/status", []byte("offline"), false)
+	if got := nextAt(c, time.Now().Add(3*time.Minute)); got.key != "" {
+		t.Fatalf("issued %+v during a second outage", got)
+	}
+	c.Receive("weather/status", []byte("online"), false)
+	c.Receive("outside", []byte("17"), false)
+	if got := nextAt(c, time.Now().Add(3*time.Minute)); got.key != Start {
+		t.Fatalf("stable cold reading after recovery = %+v, want start", got)
 	}
 }
 
@@ -295,16 +348,16 @@ func TestZigbeeActionAndAvailability(t *testing.T) {
 	now := time.Now()
 	in.receive("zigbee/thermostat/availability", []byte("online"), true, now)
 	in.receive("zigbee/thermostat", []byte(`{"running_state_1":"heat","system_mode":"heat"}`), true, now)
-	if got := in.currentAction(); got != "" {
+	if got := in.currentAction(now); got != "" {
 		t.Fatalf("action available before both availability topics: %q", got)
 	}
 	in.receive("zigbee/bridge", []byte(`{"state":"online"}`), true, now)
 	in.receive("zigbee/thermostat", []byte(`{"local_temperature":19}`), false, now)
-	if got := in.currentAction(); got != "heating" {
+	if got := in.currentAction(now); got != "heating" {
 		t.Fatalf("action after partial payload = %q, want heating", got)
 	}
 	in.receive("zigbee/thermostat", []byte(`{"running_state_1":"idle","system_mode":"heat"}`), false, now)
-	if got := in.currentAction(); got != "idle" {
+	if got := in.currentAction(now); got != "idle" {
 		t.Fatalf("idle thermostat in heat mode = %q", got)
 	}
 }
@@ -354,8 +407,11 @@ func TestZWaveDirectThermostat(t *testing.T) {
 		t.Fatalf("issued %+v using stale heat demand after gateway reconnect", got)
 	}
 	c.Receive(operating, []byte(`{"value":8}`), false)
-	if got := nextAt(c, time.Now()); got.key != Start {
-		t.Fatalf("second-stage heat demand = %+v, want start", got)
+	if got := nextAt(c, time.Now()); got.key != "" {
+		t.Fatalf("issued %+v before the recovered gateway was stable", got)
+	}
+	if got := nextAt(c, time.Now().Add(3*time.Minute)); got.key != Start {
+		t.Fatalf("stable second-stage heat demand = %+v, want start", got)
 	}
 }
 

@@ -10,8 +10,15 @@ import (
 const homeAssistantPrefix = "ha:"
 
 func (c *Control) ObserveHomeAssistant(readings []hass.Reading) {
+	c.observeHomeAssistant(readings, time.Now())
+}
+
+func (c *Control) observeHomeAssistant(readings []hass.Reading, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// Record expired readings before replacing them with the latest poll.
+	c.zoneDemand(now)
+	c.outdoorControlReading(now)
 	next := make(map[string]*input)
 	for _, reading := range readings {
 		kind := temperature
@@ -34,7 +41,10 @@ func (c *Control) ObserveHomeAssistant(readings []hass.Reading) {
 		if name == "" {
 			name = reading.ID
 		}
-		in := &input{spec: inputSpec{ID: id, Kind: kind, Name: name, Unit: unit}, polledStatus: "offline"}
+		in := &input{
+			spec:         inputSpec{ID: id, Kind: kind, Name: name, Unit: unit, ExpireAfter: 3 * hass.PollInterval},
+			polledStatus: "offline",
+		}
 		if reading.Available {
 			in.polledStatus = "online"
 			in.action = reading.Action
@@ -55,6 +65,5 @@ func (c *Control) ObserveHomeAssistant(readings []hass.Reading) {
 		c.active[id] = reading
 	}
 	c.homeAssistant = next
-	c.updateDemand(time.Now())
-	c.notify()
+	c.inputsChanged(now)
 }

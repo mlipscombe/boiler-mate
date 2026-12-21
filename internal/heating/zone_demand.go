@@ -25,7 +25,7 @@ func (c *Control) reportZoneDemand(now time.Time) {
 	}
 	states := make(map[string]bool, len(c.demandZones))
 	for _, zone := range c.demandZones {
-		if action := c.active[zone].currentAction(); action != "" {
+		if action := c.active[zone].currentAction(now); action != "" {
 			states[zone] = action == "heating"
 		}
 	}

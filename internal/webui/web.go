@@ -389,7 +389,16 @@ func deciKilogramsToKg(value float64) float64 {
 
 func (ui *UI) performanceHistoryHandler(oxygenOnly bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		series, err := ui.store.performanceHistory(r.Context(), time.Now(), !oxygenOnly)
+		hours := 24
+		if raw := r.URL.Query().Get("hours"); !oxygenOnly && raw != "" {
+			var err error
+			hours, err = strconv.Atoi(raw)
+			if err != nil || hours < 1 || hours > 7*24 {
+				problem(w, http.StatusBadRequest, "Choose a performance period between 1 hour and 7 days.")
+				return
+			}
+		}
+		series, err := ui.store.performanceHistory(r.Context(), time.Now(), time.Duration(hours)*time.Hour, !oxygenOnly)
 		if err != nil {
 			ui.serverError(w, "read performance history", err)
 			return

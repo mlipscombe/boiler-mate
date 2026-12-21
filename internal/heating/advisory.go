@@ -27,7 +27,7 @@ func (c *Control) AdvisoryDemand(now time.Time) AdvisoryDemand {
 	var active, parts []string
 	for _, id := range ids {
 		in := c.active[id]
-		action := in.currentAction()
+		action := in.currentAction(now)
 		if action == "" || !in.advisoryActionKnown(now, action) {
 			return demand
 		}
@@ -49,9 +49,6 @@ func (c *Control) AdvisoryDemand(now time.Time) AdvisoryDemand {
 
 func (in *input) advisoryActionKnown(now time.Time, action string) bool {
 	receiptAge := now.Sub(in.actionAt)
-	if in.spec.ExpireAfter > 0 && receiptAge >= in.spec.ExpireAfter {
-		return false
-	}
 	if !in.actionSourceAt.IsZero() {
 		// Z-Wave JS UI reports on change. Gateway, driver, and node availability
 		// establish continuity, while the payload time bounds retained data.

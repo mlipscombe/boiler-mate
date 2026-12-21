@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -88,6 +89,7 @@ func TestControllerAPIReadOnlyChecks(t *testing.T) {
 		{"PUT", "/api/settings/alarm/output", `{"current":"0","value":"14"}`, false, true, 422},
 		{"PUT", "/api/settings/hopper/trip2", `{"current":"0","value":"30001"}`, false, true, 422},
 		{"POST", "/api/power", `{"action":"anything else"}`, false, true, 400},
+		{"POST", "/api/power", `{"action":"start","current":"OFF"}`, false, true, 409},
 	} {
 		t.Run(tc.method+tc.path+tc.body, func(t *testing.T) {
 			request := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
@@ -205,6 +207,34 @@ func TestPerformanceHistoryAlignsReadingsAndShowsOffTargets(t *testing.T) {
 	if len(legacy) != 2 || !slices.Equal(legacy["operating_data.oxygen"], actual) || !slices.Equal(legacy["operating_data.oxygen_ref"], legacyTarget) {
 		t.Fatalf("unexpected combustion history: %v", legacy)
 	}
+	older := now.Add(-26 * time.Hour).Truncate(5 * time.Minute)
+	if err := ui.store.record(t.Context(), "operating_data", older, map[string]any{"boiler_temp": int64(60), "oxygen_ref": int64(12)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ui.store.record(t.Context(), "operating_data", older.Add(time.Minute), map[string]any{
+		"boiler_temp": int64(66), "oxygen_ref": int64(12), "state": int64(nbe.PowerStateOff),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	week := read("/api/history/performance?hours=168")
+	weeklyTemp, weeklyTarget := week["operating_data.boiler_temp"], week["operating_data.oxygen_ref"]
+	if len(weeklyTemp) == 0 || len(weeklyTarget) == 0 ||
+		weeklyTemp[0] != (point{older.Unix(), 63}) || weeklyTarget[0] != (point{older.Unix(), 6}) {
+		t.Fatalf("weekly history did not aggregate the older firing and off readings: %v", week)
+	}
+	if err := ui.store.record(t.Context(), "operating_data", now.Add(-2*time.Hour), map[string]any{"boiler_temp": int64(52)}); err != nil {
+		t.Fatal(err)
+	}
+	if hour := read("/api/history/performance?hours=1"); !slices.Equal(hour["operating_data.boiler_temp"], temperature) {
+		t.Fatalf("one-hour history included older readings: %v", hour)
+	}
+	for _, hours := range []string{"0", "169", "invalid"} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/history/performance?hours="+hours, nil))
+		if response.Code != http.StatusBadRequest {
+			t.Errorf("history for hours=%s returned %d, want 400", hours, response.Code)
+		}
+	}
 }
 
 func TestOutdoorWeatherFahrenheitOnlyConvertsWeatherFeed(t *testing.T) {
@@ -234,6 +264,65 @@ func TestOutdoorWeatherFahrenheitOnlyConvertsWeatherFeed(t *testing.T) {
 	outdoor, sensor := series["operating_data.outdoor_temp"], series["operating_data.external_temp"]
 	if len(outdoor) != 1 || outdoor[0].Value != 10 || len(sensor) != 1 || sensor[0].Value != 6 {
 		t.Fatalf("unexpected weather history conversion: %v", series)
+	}
+}
+
+type settingsFixture struct {
+	readOnlyFixture
+	temperature atomic.Int64
+}
+
+func (fixture *settingsFixture) Get(ctx context.Context, function nbe.Function, path string) (*nbe.NBEResponse, error) {
+	if function == nbe.GetSetupFunction && (path == "boiler.*" || path == "boiler.temp") {
+		return &nbe.NBEResponse{Payload: map[string]any{"temp": fixture.temperature.Load()}}, nil
+	}
+	return fixture.readOnlyFixture.Get(ctx, function, path)
+}
+
+func TestSettingReloadUsesCurrentControllerValue(t *testing.T) {
+	fixture := &settingsFixture{}
+	fixture.temperature.Store(60)
+	write := func(_ context.Context, key string, value []byte) error {
+		if key != "boiler.temp" || string(value) != "67" {
+			t.Fatalf("unexpected simulated write %q = %q", key, value)
+		}
+		fixture.temperature.Store(67)
+		return nil
+	}
+	ui, err := New(t.Context(), slog.Default(), fixture, "TEST", t.TempDir(), Options{Write: write})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ui.Close() })
+	ui.Observe(t.Context(), "operating_data", map[string]any{"boiler_temp": int64(45)})
+	oldPoll := map[string]any{"temp": int64(60)}
+	ui.Observe(t.Context(), "boiler", oldPoll)
+	handler := ui.Handler()
+	request := httptest.NewRequest(http.MethodPut, "/api/settings/boiler/temp", strings.NewReader(`{"current":"60","value":"67"}`))
+	request.Header.Set("X-Boiler-Mate", "1")
+	request.Header.Set("Content-Type", "application/json")
+	result := httptest.NewRecorder()
+	handler.ServeHTTP(result, request)
+	if result.Code != http.StatusNoContent {
+		t.Fatalf("save returned %d: %s", result.Code, result.Body.String())
+	}
+
+	readTemperature := func(path string) float64 {
+		t.Helper()
+		result := httptest.NewRecorder()
+		handler.ServeHTTP(result, httptest.NewRequest(http.MethodGet, path, nil))
+		var fields []field
+		if err := json.Unmarshal(result.Body.Bytes(), &fields); err != nil || result.Code != http.StatusOK || len(fields) != 1 {
+			t.Fatalf("read settings returned %d: %s, %v", result.Code, result.Body.String(), err)
+		}
+		return fields[0].Value.(float64)
+	}
+	if got := readTemperature("/api/settings/boiler"); got != 67 {
+		t.Fatalf("immediate read after write returned %v, want 67", got)
+	}
+	ui.Observe(t.Context(), "boiler", oldPoll)
+	if got := readTemperature("/api/settings/boiler?fresh=1"); got != 67 {
+		t.Fatalf("fresh read with a stale poll returned %v, want 67", got)
 	}
 }
 

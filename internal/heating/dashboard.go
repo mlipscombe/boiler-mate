@@ -39,7 +39,7 @@ func (c *Control) DashboardInputs(now time.Time) *DashboardInputs {
 		} else if node, endpoint, ok := zwaveNode(id); ok {
 			name = zwaveThermostat(id, node, endpoint).Name
 		}
-		zone := DashboardThermostat{ID: id, Name: name, Action: in.currentAction(), Availability: in.availabilityState()}
+		zone := DashboardThermostat{ID: id, Name: name, Action: in.currentAction(now), Availability: in.availabilityState()}
 		if zone.Action == "heating" && in.setpoint != nil {
 			value := c.Settings.displayTemperature(*in.setpoint)
 			zone.Setpoint = &value

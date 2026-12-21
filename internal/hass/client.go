@@ -18,6 +18,7 @@ import (
 )
 
 const EntityLimit = 32
+const PollInterval = 15 * time.Second
 
 var entityPattern = regexp.MustCompile(`^(climate|sensor)\.[a-z0-9][a-z0-9_]*$`)
 
@@ -127,7 +128,7 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger, observe func([]Re
 		return http.ErrUseLastResponse
 	}}
 	defer client.CloseIdleConnections()
-	ticker := time.NewTicker(15 * time.Second)
+	ticker := time.NewTicker(PollInterval)
 	defer ticker.Stop()
 	var temperatureUnit string
 	var hasClimate bool

@@ -58,7 +58,7 @@ func (ui *UI) getSettings(w http.ResponseWriter, r *http.Request) {
 	ui.mu.RUnlock()
 
 	values := current.Values
-	if time.Since(current.At) > 20*time.Second {
+	if r.URL.Query().Get("fresh") == "1" || time.Since(current.At) > 20*time.Second {
 		response, err := ui.controller.Get(r.Context(), nbe.GetSetupFunction, group+".*")
 		if err != nil {
 			problem(w, http.StatusServiceUnavailable, "The controller did not return this settings group.")
@@ -161,6 +161,7 @@ func (ui *UI) putSetting(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !sameSettingValue(change.Current, actual) {
+		ui.invalidateSettings(group)
 		problem(w, http.StatusConflict, "The setting changed on the controller. Reload it before applying.")
 		return
 	}
@@ -176,6 +177,7 @@ func (ui *UI) putSetting(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if sameSettingValue(change.Value, actual) {
+		ui.invalidateSettings(group)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -197,20 +199,26 @@ func (ui *UI) putSetting(w http.ResponseWriter, r *http.Request) {
 	if !ui.sendCommand(w, r, path, change.Value) {
 		return
 	}
+	ui.invalidateSettings(group)
 	if trip2Fallback && !ui.verifyTrip2(w, r, change.Value) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (ui *UI) invalidateSettings(group string) {
+	ui.mu.Lock()
+	defer ui.mu.Unlock()
+	cached, ok := ui.snapshots[group]
+	if ok {
+		cached.At = time.Time{}
+		ui.snapshots[group] = cached
+	}
+}
+
 func (ui *UI) verifyTrip2(w http.ResponseWriter, r *http.Request, value string) bool {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	ui.mu.Lock()
-	hopper := ui.snapshots["hopper"]
-	hopper.At = time.Time{}
-	ui.snapshots["hopper"] = hopper
-	ui.mu.Unlock()
 	response, err := ui.controller.Get(ctx, nbe.GetSetupFunction, "hopper.trip2")
 	if err == nil {
 		if reported, ok := response.Payload["trip2"]; ok {
@@ -244,13 +252,27 @@ func (ui *UI) postPower(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
-		Action string `json:"action"`
+		Action  string `json:"action"`
+		Current string `json:"current"`
 	}
 	if !readJSON(w, r, &request) {
 		return
 	}
 	switch request.Action {
 	case "start", "stop":
+		if request.Current != "" {
+			expected := "ON"
+			if request.Action == "start" {
+				expected = "OFF"
+			}
+			ui.mu.RLock()
+			current, _ := ui.snapshots["operating_data"].Values["state_on"].(string)
+			ui.mu.RUnlock()
+			if request.Current != expected || current != expected {
+				problem(w, http.StatusConflict, "Boiler power changed. Check its current state and try again.")
+				return
+			}
+		}
 		ui.send(w, r, "misc."+request.Action, "1")
 	default:
 		problem(w, http.StatusBadRequest, "Choose Start or Stop.")

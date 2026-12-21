@@ -34,6 +34,7 @@ const readingAliases = {
   o2_corr_low:'corr_low',o2_corr_medium:'corr_medium',o2_corr_high:'corr_high',clouds:'cloud_level',
 };
 const combustionReadings = new Set(['oxygen','oxygen_ref','o2_setpoint','corr_low','corr_medium','corr_high','photo_level','smoke_temp']);
+const performancePeriods = [[1,'1 hour'],[6,'6 hours'],[24,'24 hours'],[168,'7 days']];
 const consumptionPeriods = [['hours','Hourly'],['days','Daily'],['months','Monthly'],['years','Yearly']];
 const consumptionSections = [...consumptionPeriods,['ledger','Purchase Ledger']];
 const labels = {
@@ -98,6 +99,7 @@ let statusPoll = 0;
 let refreshPageHistory = null;
 let refreshPageEvents = null;
 let overviewPhaseTimer = 0;
+let overviewPowerPending = false;
 let toastTimer = 0;
 let noticeSource = null;
 let noticePoll = 0;
@@ -300,15 +302,23 @@ function updateOverview() {
   const blocked = !status.online ? 'Waiting for a live controller reading.'
     : !status.control ? 'Controller writes are disabled.'
     : !['ON','OFF'].includes(op.state_on) ? 'Waiting for the boiler state.' : '';
-  const command = action => async ()=>{
-    const label = action==='start'?'Start boiler':'Stop boiler';
+  const action = blocked ? null : op.state_on==='OFF' ? 'start' : 'stop';
+  const powerLabel = action==='start' ? 'Start boiler' : action==='stop' ? 'Stop boiler' : 'Boiler power';
+  const command = async ()=>{
     const prompt = action==='start'?'Send a start request to the pellet boiler.':'Send a stop request to the pellet boiler.';
-    if (!await confirmChange(label+'?',prompt,label)) return;
-    try { await api('power',{method:'POST',body:JSON.stringify({action})}); toast(label+' request acknowledged.'); await refresh(); }
+    if (!await confirmChange(powerLabel+'?',prompt,powerLabel)) return;
+    overviewPowerPending = true;
+    updateOverview();
+    try {
+      await api('power',{method:'POST',body:JSON.stringify({action,current:op.state_on})});
+      toast(powerLabel+' request acknowledged.');
+      await refresh();
+    }
     catch(error) { toast(error.message); }
+    finally { overviewPowerPending=false; updateOverview(); }
   };
   const last = status.data.operating_data?.at;
-  const focusedAction = live.contains(document.activeElement) ? document.activeElement.dataset.action : null;
+  const powerFocused = document.activeElement?.id==='overview-power';
   const remaining = signal('operating_data.content');
   const output = signal('operating_data.power_kw');
   const powerPercent = signal('operating_data.power_pct');
@@ -337,11 +347,10 @@ function updateOverview() {
         dom('strong',{},display(signal('operating_data.boiler_temp')),dom('small',{},'°C')),
         dom('span',{},'Target '+withUnit(signal('operating_data.boiler_ref'),'°C'))),
       dom('div',{class:'power-controls','aria-label':'Boiler controls'},
-        dom('h3',{},'Boiler controls'),
-        dom('div',{class:'power-buttons'},
-          btn('Start boiler',command('start'),'primary',{'data-action':'start',disabled:Boolean(blocked)||op.state_on!=='OFF'}),
-          btn('Stop boiler',command('stop'),'danger',{'data-action':'stop',disabled:Boolean(blocked)||op.state_on!=='ON'})),
-        blocked&&dom('p',{},blocked))),
+        btn(powerLabel,command,action==='stop'?'danger':'primary',{
+          id:'overview-power',disabled:!action||overviewPowerPending,'aria-describedby':blocked?'overview-power-reason':null,
+        }),
+        blocked&&dom('p',{id:'overview-power-reason'},blocked))),
     dom('div',{class:'system-line'},readings.map(([label,value,detail,link]) =>
       dom('a',{class:'system-reading',href:link},dom('span',{},label),dom('strong',{},value),dom('small',{},detail))))));
   const combustion = document.getElementById('overview-combustion');
@@ -353,7 +362,7 @@ function updateOverview() {
     return dom('div',{class:'compact-reading'},dom('span',{},titleSignal(key)),
       dom('strong',{},withUnit(value,unitSignal(key))));
   }));
-  if (focusedAction) live.querySelector('[data-action="'+focusedAction+'"]')?.focus({preventScroll:true});
+  if (powerFocused) document.getElementById('overview-power')?.focus({preventScroll:true});
   updateOverviewPhase();
 }
 
@@ -473,6 +482,10 @@ function overview(token) {
   const live = dom('div',{id:'overview-live'});
   const heating = dom('section',{id:'overview-heating',class:'card overview-zones',hidden:true});
   const chartBody = dom('div',{},empty('Loading performance history…'));
+  const preferredHours = saved('performanceHours',24);
+  const hours = performancePeriods.some(([value])=>value===preferredHours) ? preferredHours : 24;
+  const period = dom('select',{class:'field-input','aria-label':'Performance period'},
+    performancePeriods.map(([value,label])=>dom('option',{value,selected:value===hours},'Last '+label)));
   const recent = dom('div',{},empty('Loading recent events…'));
   const metricsPanel = dom('div',{},empty('Waiting for telemetry…'));
   const customise = dom('details',{},dom('summary',{},'Choose overview readings'),metricsPanel,
@@ -481,7 +494,8 @@ function overview(token) {
     dom('div',{class:'stack'},live,heating,
       card('Combustion',null,dom('div',{class:'combustion-grid',id:'overview-combustion'})),
       dom('div',{class:'grid split'},
-        card('Performance','Last 24 hours',chartBody,dom('a',{class:'home-link',href:'#charts'},'All charts')),
+        dom('section',{class:'card'},dom('div',{class:'card-head'},dom('h2',{},'Performance'),period),
+          chartBody,dom('a',{class:'home-link',href:'#charts'},'All charts')),
         card('Recent events',null,recent,dom('a',{class:'home-link',href:'#events'},'View all events'))),
       card('Other readings',null,dom('div',{class:'compact-readings',id:'overview-custom'}),customise)));
   updateOverview();
@@ -511,20 +525,31 @@ function overview(token) {
     'operating_data.oxygen_ref':'#3f9b87',
   };
   let historyRequest = 0;
-  const refreshPerformance = async(showError=false)=>{
+  let historyLoaded = false;
+  const refreshPerformance = async()=>{
     const request = ++historyRequest;
+    const hours = Number(period.value);
     try {
-      const data=await api('history/performance');
+      const data=await api('history/performance?hours='+hours);
       if(token!==generation||request!==historyRequest)return;
       const ordered=Object.fromEntries(Object.keys(performanceNames).map(key=>[key,data[key]??[]]));
-      showChart(chartBody,ordered,86400,{size:'performance',names:performanceNames,
-        seriesColors:performanceColors,axes:{'°C':null,'%':{minY:0,maxY:status.fahrenheit?50:100}},maxGap:60});
+      showChart(chartBody,ordered,hours*3600,{size:'performance',names:performanceNames,
+        chartTitle:'Performance, '+period.selectedOptions[0].textContent.toLowerCase(),
+        seriesColors:performanceColors,axes:{'°C':null,'%':{minY:0,maxY:status.fahrenheit?50:100}},maxGap:hours>24?300:60});
+      historyLoaded = true;
     }catch(error){
-      if(showError&&token===generation&&request===historyRequest)chartBody.replaceChildren(empty(error.message));
+      if(!historyLoaded&&token===generation&&request===historyRequest)chartBody.replaceChildren(empty(error.message));
     }
   };
+  period.addEventListener('change',()=>{
+    saveLocal('performanceHours',Number(period.value));
+    historyLoaded = false;
+    chartRenderers.delete(chartBody);
+    chartBody.replaceChildren(empty('Loading performance history…'));
+    refreshPerformance();
+  });
   refreshPageHistory = refreshPerformance;
-  refreshPerformance(true);
+  refreshPerformance();
   let recentRequest = 0;
   let recentLoaded = false;
   const refreshRecent = async()=>{
@@ -659,7 +684,7 @@ const demandStates = {
   idle:{label:'No call for heat',color:'#a4b2c4'},
   unknown:{label:'No confirmed reading',color:'#edf1f6'},
 };
-function showChart(target,data,duration,{size='',names={},seriesColors={},axes={},maxGap=Infinity,endTime,sampleOrder=false,demand=null}={}) {
+function showChart(target,data,duration,{size='',names={},seriesColors={},axes={},maxGap=Infinity,endTime,sampleOrder=false,demand=null,chartTitle='Line chart'}={}) {
   const entries = Object.entries(data).filter(([,points])=>points.length);
   chartRenderers.delete(target);
   if(!entries.length&&!demand?.length){target.replaceChildren(empty('No readings in this period yet.'));return;}
@@ -675,7 +700,7 @@ function showChart(target,data,duration,{size='',names={},seriesColors={},axes={
   const chartLabels=entries.map(([key])=>label(key));
   if (demand) chartLabels.push('Thermostat demand');
   const visual = dom('canvas',{class:size?'chart '+size:'chart',role:'img',tabindex:0,
-    'aria-label':(performance?'Performance, 24 hours. ':'Line chart. ')+chartLabels.join(', ')+'. Use the arrow keys to inspect values.'});
+    'aria-label':chartTitle+'. '+chartLabels.join(', ')+'. Use the arrow keys to inspect values.'});
   const cursor=dom('div',{class:'chart-cursor',hidden:true,'aria-hidden':'true'});
   const tooltip=dom('div',{class:'chart-tooltip',hidden:true,role:'status'});
   const plot=dom('div',{class:'chart-plot'},visual,cursor,tooltip);
@@ -1276,6 +1301,7 @@ function settingsPage(id,group,token) {
   const controls=dom('div',{},empty('Loading settings…'));
   const tablist=renderSections(id,tabs,group,title+' settings categories');
   let sequence=0;
+  let filter='';
   const editEnabled=()=>status.control&&status.online;
   const metrics={
     boiler:['operating_data.boiler_temp','operating_data.return_temp','operating_data.power_kw','operating_data.smoke_temp'],
@@ -1285,28 +1311,30 @@ function settingsPage(id,group,token) {
     solar:['operating_data.sun_temp','operating_data.sun2_temp','operating_data.sun_dhw_temp','operating_data.sun_power_kw'],
     system:['advanced_data.program_version','operating_data.internet_uptime'],
   };
-  const load=async()=>{
+  const load=async(fresh=false)=>{
     const index=++sequence;
     controls.replaceChildren(empty('Loading controller values…'));
     try {
-      const fields=await api('settings/'+group);
+      const fields=await api('settings/'+group+(fresh?'?fresh=1':''));
       if(token!==generation||index!==sequence)return;
       const inputs=dom('div',{class:'fields'});
       const options=fields.filter(field=>!field.timer);
       const update=query=>{
         const match=query.trim().toLowerCase();
         const filtered=options.filter(field=>(field.label+' '+field.key).toLowerCase().includes(match));
-        inputs.replaceChildren(...(filtered.length?filtered.map(field=>settingRow(group,field,editEnabled,load)):[empty('No settings match.')]));
+        inputs.replaceChildren(...(filtered.length?filtered.map(field=>settingRow(group,field,editEnabled,reload)):[empty('No settings match.')]));
       };
-      const search=dom('input',{type:'search',class:'field-input lookup','aria-label':'Filter settings',placeholder:'Filter settings',oninput:event=>update(event.target.value)});
+      const search=dom('input',{type:'search',class:'field-input lookup','aria-label':'Filter settings',placeholder:'Filter settings',value:filter,
+        oninput:event=>{filter=event.target.value;update(filter);}});
       const timerFields=fields.filter(field=>field.timer);
       controls.replaceChildren(dom('div',{class:'toolbar'},search),inputs,
-        timerFields.length&&timerEditor(group,timerFields,editEnabled,load));
-      update('');
+        timerFields.length>0&&timerEditor(group,timerFields,editEnabled,reload));
+      update(filter);
     } catch(error) {
-      if(token===generation&&index===sequence)controls.replaceChildren(empty(error.message),btn('Try again',load));
+      if(token===generation&&index===sequence)controls.replaceChildren(empty(error.message),btn('Try again',()=>load(fresh)));
     }
   };
+  const reload=()=>load(true);
   const actions=dom('div',{class:'toolbar page-actions'},
     id==='system'&&btn('Reset alarm',async()=>{
       if(!await confirmChange('Reset controller alarm?','Resolve the cause of the alarm before resetting it.','Reset alarm'))return;

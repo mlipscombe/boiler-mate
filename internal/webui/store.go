@@ -193,24 +193,37 @@ func (s *store) history(ctx context.Context, series string, from, to int64) ([]p
 	return points, rows.Err()
 }
 
-func (s *store) performanceHistory(ctx context.Context, now time.Time, showOffTarget bool) (map[string][]point, error) {
-	// Keep minute samples to preserve target changes at shutdown.
+func (s *store) performanceHistory(ctx context.Context, now time.Time, duration time.Duration, showOffTarget bool) (map[string][]point, error) {
+	step := int64(60)
+	if duration > 24*time.Hour {
+		step = 300
+	}
+	// Resolve target changes at shutdown before averaging longer periods.
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT time,
-			MAX(CASE WHEN series = 'operating_data.boiler_temp' THEN total / count END),
-			MAX(CASE WHEN series = 'operating_data.boiler_ref' THEN total / count END),
-			MAX(CASE WHEN series = 'operating_data.oxygen' THEN total / count END),
-			COALESCE(
-				MAX(CASE WHEN series = 'operating_data.oxygen_ref' THEN total / count END),
-				MAX(CASE WHEN series = 'advanced_data.o2_setpoint' THEN total / count END)
-			),
-			MAX(CASE WHEN series = 'operating_data.state' THEN total / count END)
-		FROM samples
-		WHERE period = 60 AND time BETWEEN ? AND ?
-		  AND series IN ('operating_data.boiler_temp', 'operating_data.boiler_ref',
-			'operating_data.oxygen', 'operating_data.oxygen_ref', 'advanced_data.o2_setpoint', 'operating_data.state')
-		GROUP BY time ORDER BY time
-	`, now.Add(-24*time.Hour).Unix(), now.Unix())
+		WITH minutes AS (
+			SELECT time,
+				MAX(CASE WHEN series = 'operating_data.boiler_temp' THEN total / count END) AS boiler,
+				MAX(CASE WHEN series = 'operating_data.boiler_ref' THEN total / count END) AS boiler_target,
+				MAX(CASE WHEN series = 'operating_data.oxygen' THEN total / count END) AS oxygen,
+				COALESCE(
+					MAX(CASE WHEN series = 'operating_data.oxygen_ref' THEN total / count END),
+					MAX(CASE WHEN series = 'advanced_data.o2_setpoint' THEN total / count END)
+				) AS oxygen_target,
+				MAX(CASE WHEN series = 'operating_data.state' THEN total / count END) AS state
+			FROM samples
+			WHERE period = 60 AND time BETWEEN ? AND ?
+			  AND series IN ('operating_data.boiler_temp', 'operating_data.boiler_ref',
+				'operating_data.oxygen', 'operating_data.oxygen_ref', 'advanced_data.o2_setpoint', 'operating_data.state')
+			GROUP BY time
+		)
+		SELECT (time / ?) * ?, AVG(boiler), AVG(boiler_target), AVG(oxygen),
+			AVG(CASE
+				WHEN state = ? THEN CASE WHEN ? THEN 0 END
+				WHEN oxygen_target > 0 OR (? AND oxygen_target = 0) THEN oxygen_target
+			END)
+		FROM minutes
+		GROUP BY time / ? ORDER BY 1
+	`, now.Add(-duration).Unix(), now.Unix(), step, step, nbe.PowerStateOff, showOffTarget, showOffTarget, step)
 	if err != nil {
 		return nil, err
 	}
@@ -218,8 +231,8 @@ func (s *store) performanceHistory(ctx context.Context, now time.Time, showOffTa
 	temperature, temperatureTarget, oxygen, oxygenTarget := []point{}, []point{}, []point{}, []point{}
 	for rows.Next() {
 		var timestamp int64
-		var boiler, boilerRef, measured, wanted, state sql.NullFloat64
-		if err := rows.Scan(&timestamp, &boiler, &boilerRef, &measured, &wanted, &state); err != nil {
+		var boiler, boilerRef, measured, wanted sql.NullFloat64
+		if err := rows.Scan(&timestamp, &boiler, &boilerRef, &measured, &wanted); err != nil {
 			return nil, err
 		}
 		if boiler.Valid {
@@ -231,10 +244,7 @@ func (s *store) performanceHistory(ctx context.Context, now time.Time, showOffTa
 		if measured.Valid {
 			oxygen = append(oxygen, point{Time: timestamp, Value: measured.Float64})
 		}
-		off := state.Valid && state.Float64 == nbe.PowerStateOff
-		if off && showOffTarget {
-			oxygenTarget = append(oxygenTarget, point{Time: timestamp, Value: 0})
-		} else if !off && wanted.Valid && (wanted.Float64 > 0 || showOffTarget && wanted.Float64 == 0) {
+		if wanted.Valid {
 			oxygenTarget = append(oxygenTarget, point{Time: timestamp, Value: wanted.Float64})
 		}
 	}

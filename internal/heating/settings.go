@@ -86,7 +86,7 @@ func (s Settings) validate() error {
 		return errors.New("enter a valid MQTT discovery prefix")
 	}
 	if s.DropoutSeconds < 5 || s.DropoutSeconds > 86400 {
-		return errors.New("set thermostat dropout grace between 5 and 86400 seconds")
+		return errors.New("set input recovery grace between 5 and 86400 seconds")
 	}
 	if s.MinCycleSeconds < 30 || s.MinCycleSeconds > 86400 {
 		return errors.New("set the minimum cycle interval between 30 and 86400 seconds")

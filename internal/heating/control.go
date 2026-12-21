@@ -43,19 +43,19 @@ type Control struct {
 	operation sync.Mutex
 	mu        sync.Mutex
 	savedState
-	watch          func([]string)
-	discovery      map[string][]inputSpec
-	zwaveDevices   map[string]inputSpec
-	zwaveGateways  map[string]struct{}
-	homeAssistant  map[string]*input
-	active         map[string]*input
-	missingSince   map[string]time.Time
-	seenThermostat bool
-	idleSince      time.Time
-	mqttEpoch      uint64
-	demandZones    []string
-	demandStates   map[string]bool
-	demandObserver func(time.Time, map[string]bool)
+	watch              func([]string)
+	discovery          map[string][]inputSpec
+	zwaveDevices       map[string]inputSpec
+	zwaveGateways      map[string]struct{}
+	homeAssistant      map[string]*input
+	active             map[string]*input
+	thermostatRecovery map[string]inputRecovery
+	outdoorRecovery    inputRecovery
+	idleSince          time.Time
+	mqttEpoch          uint64
+	demandZones        []string
+	demandStates       map[string]bool
+	demandObserver     func(time.Time, map[string]bool)
 
 	cutoff                 bool
 	band                   int
@@ -104,7 +104,7 @@ func New(dataDir, serial string, logger *slog.Logger, options Options) *Control 
 	control := &Control{
 		path: path, logger: logger, write: options.Write, wake: make(chan struct{}, 1),
 		dashboardReadings: options.DashboardReadings, thermostatUnit: "°" + defaults.Unit,
-		discovery: make(map[string][]inputSpec), missingSince: make(map[string]time.Time), band: -1,
+		discovery: make(map[string][]inputSpec), thermostatRecovery: make(map[string]inputRecovery), band: -1,
 		zwaveDevices: make(map[string]inputSpec), zwaveGateways: make(map[string]struct{}),
 		savedState: saved, cutoff: saved.OutdoorResume,
 	}
@@ -114,7 +114,6 @@ func New(dataDir, serial string, logger *slog.Logger, options Options) *Control 
 		control.cutoff = false
 		control.lastError = "Could not load saved settings. Saving will replace them."
 	}
-	control.updateDemand(time.Now())
 	return control
 }
 
@@ -168,9 +167,11 @@ func (c *Control) UpdateSettings(edit func(Settings) (Settings, error)) error {
 		clear(c.discovery)
 	}
 	if !sameThermostats(previous, settings) || previous.ZoneControl != settings.ZoneControl {
-		c.seenThermostat = false
 		c.idleSince = time.Time{}
-		clear(c.missingSince)
+		clear(c.thermostatRecovery)
+	}
+	if outdoorChanged {
+		c.outdoorRecovery = inputRecovery{}
 	}
 	if outdoorChanged || !reflect.DeepEqual(previous.StopAt, settings.StopAt) {
 		c.cutoff = false
@@ -181,8 +182,7 @@ func (c *Control) UpdateSettings(edit func(Settings) (Settings, error)) error {
 		c.capRetry = time.Time{}
 	}
 	c.updateInputs()
-	c.updateDemand(time.Now())
-	c.notify()
+	c.inputsChanged(time.Now())
 	return nil
 }
 
@@ -208,8 +208,7 @@ func (c *Control) Receive(topic string, payload []byte, retained bool) {
 			in.receive(topic, payload, retained, now)
 		}
 	}
-	c.updateDemand(now)
-	c.notify()
+	c.inputsChanged(now)
 }
 
 func (c *Control) Disconnected() {
@@ -220,8 +219,7 @@ func (c *Control) Disconnected() {
 	clear(c.zwaveDevices)
 	clear(c.zwaveGateways)
 	c.updateInputs()
-	c.updateDemand(time.Now())
-	c.notify()
+	c.inputsChanged(time.Now())
 }
 
 func (c *Control) updateInputs() {
@@ -278,26 +276,44 @@ func (c *Control) selected(spec inputSpec) bool {
 		spec.Kind == temperature && c.Settings.OutdoorSensor == spec.ID
 }
 
-func (c *Control) updateDemand(now time.Time) {
-	demand := false
-	for _, id := range c.Settings.Thermostats {
-		action := c.active[id].currentAction()
-		if action == "" {
-			if c.missingSince[id].IsZero() {
-				c.missingSince[id] = now
-			}
-		} else {
-			c.seenThermostat = true
-			delete(c.missingSince, id)
-		}
-		demand = demand || action == "heating"
+// inputsChanged catches outages even when inputs go away and return before the next plan.
+func (c *Control) inputsChanged(now time.Time) {
+	c.zoneDemand(now)
+	c.outdoorControlReading(now)
+	c.reportZoneDemand(now)
+	c.notify()
+}
+
+func (c *Control) zoneDemand(now time.Time) (calling, allReady bool) {
+	if !c.Settings.ZoneControl {
+		return false, false
 	}
-	if demand {
+	allReady = true
+	grace := time.Duration(c.Settings.DropoutSeconds) * time.Second
+	for _, id := range c.Settings.Thermostats {
+		in := c.active[id]
+		action := in.currentAction(now)
+		recovery := c.thermostatRecovery[id]
+		ready := recovery.ready(now, action != "", in.recoveryGrace(grace))
+		c.thermostatRecovery[id] = recovery
+		allReady = allReady && ready
+		calling = calling || ready && action == "heating"
+	}
+	if calling || !allReady {
 		c.idleSince = time.Time{}
 	} else if c.idleSince.IsZero() {
 		c.idleSince = now
 	}
-	c.reportZoneDemand(now)
+	return calling, allReady
+}
+
+func (c *Control) outdoorControlReading(now time.Time) (celsius float64, known, ready bool) {
+	celsius, known = c.outdoorReading(now)
+	if c.Settings.OutdoorControl {
+		grace := time.Duration(c.Settings.DropoutSeconds) * time.Second
+		ready = c.outdoorRecovery.ready(now, known, c.active[c.Settings.OutdoorSensor].recoveryGrace(grace))
+	}
+	return celsius, known, ready
 }
 
 func (c *Control) Observe(topic string, data map[string]any) {
@@ -358,7 +374,7 @@ func (c *Control) Snapshot() Status {
 		in := c.active[spec.ID]
 		row := InputStatus{
 			ID: spec.ID, Name: spec.Name, Kind: spec.Kind, Topic: spec.Value.Topic, Problem: spec.Problem,
-			Action: in.currentAction(), Availability: in.availabilityState(),
+			Action: in.currentAction(now), Availability: in.availabilityState(),
 		}
 		var timeout time.Duration
 		if spec.Kind == temperature {
@@ -393,11 +409,12 @@ func (c *Control) Snapshot() Status {
 func (c *Control) plan(now time.Time) (command, Status) {
 	s := c.Settings
 	status := Status{Settings: s, Writable: c.write != nil, ManualOff: c.ManualOff, Error: c.lastError, PowerError: c.capError}
-	celsius, tempKnown := c.active[s.OutdoorSensor].currentTemperature(now, time.Duration(s.SensorTimeout)*time.Second)
+	celsius, tempKnown, outdoorReady := c.outdoorControlReading(now)
+	calling, zonesReady := c.zoneDemand(now)
 	if tempKnown {
 		value := s.displayTemperature(celsius)
 		status.OutdoorTemperature = &value
-		if s.OutdoorControl && s.StopAt != nil {
+		if outdoorReady && s.StopAt != nil {
 			switch {
 			case value >= *s.StopAt:
 				c.cutoff = true
@@ -405,7 +422,7 @@ func (c *Control) plan(now time.Time) (command, Status) {
 				c.cutoff = false
 			}
 		}
-		if s.OutdoorControl && len(s.Bands) > 0 {
+		if outdoorReady && len(s.Bands) > 0 {
 			c.band = powerBand(s, c.band, value)
 			power := s.Bands[c.band].MaxPower
 			status.BandPower = &power
@@ -424,7 +441,8 @@ func (c *Control) plan(now time.Time) (command, Status) {
 		status.Decision = "The boiler was stopped manually. Resume automatic control to follow the enabled heating rules again."
 		return command{}, status
 	}
-	desired, reason := c.desiredPower(now, status.CutoffActive, tempKnown)
+	cutoff := status.CutoffActive && outdoorReady
+	desired, reason := c.desiredPower(now, cutoff, outdoorReady, calling, zonesReady)
 	status.Decision = reason
 	freshBoiler := !c.boilerAt.IsZero() && now.Sub(c.boilerAt) < 15*time.Second
 	needsChange := desired == Start && c.boiler == "OFF" || desired == Stop && c.boiler == "ON"
@@ -433,12 +451,12 @@ func (c *Control) plan(now time.Time) (command, Status) {
 		status.Decision += " Waiting for a confirmed boiler state."
 	}
 	canChange := (desired != c.retryPowerKey || !now.Before(c.commandRetry)) && (now.Sub(c.LastPowerAt) >= time.Duration(s.MinCycleSeconds)*time.Second ||
-		status.CutoffActive && desired == Stop && (c.LastPowerKey != Stop || c.powerConfirmed))
+		cutoff && desired == Stop && (c.LastPowerKey != Stop || c.powerConfirmed))
 	if needsChange && !canChange && now.Before(c.LastPowerAt.Add(time.Duration(s.MinCycleSeconds)*time.Second)) {
 		status.Decision += " Waiting for the minimum cycle interval."
 	}
 	if freshBoiler && needsChange && canChange && desired == Stop {
-		return command{Stop, 1, status.CutoffActive}, status
+		return command{Stop, 1, cutoff}, status
 	}
 	if power := status.BandPower; power != nil {
 		if c.capAt.IsZero() || now.Sub(c.capAt) >= 30*time.Second {
@@ -463,15 +481,15 @@ func (c *Control) plan(now time.Time) (command, Status) {
 	return command{}, status
 }
 
-func (c *Control) desiredPower(now time.Time, cutoff, tempKnown bool) (key, reason string) {
+func (c *Control) desiredPower(now time.Time, cutoff, outdoorReady, calling, zonesReady bool) (key, reason string) {
 	if cutoff {
 		return Stop, "Outdoor cutoff is active."
 	}
 	s := c.Settings
 	if !s.ZoneControl {
 		switch {
-		case !tempKnown:
-			return "", "Waiting for an outdoor temperature reading."
+		case !outdoorReady:
+			return "", "Holding boiler power while waiting for a stable outdoor temperature reading."
 		case s.StopAt != nil && c.OutdoorResume:
 			return Start, "Outdoor cutoff has cleared."
 		case s.StopAt != nil:
@@ -480,23 +498,14 @@ func (c *Control) desiredPower(now time.Time, cutoff, tempKnown bool) (key, reas
 			return "", "Outdoor temperature is controlling maximum burner power."
 		}
 	}
-	var calling, waiting bool
-	for _, id := range s.Thermostats {
-		calling = calling || c.active[id].currentAction() == "heating"
-		since := c.missingSince[id]
-		waiting = waiting || !since.IsZero() && now.Sub(since) < time.Duration(s.DropoutSeconds)*time.Second
-	}
 	if calling {
-		if s.OutdoorControl && s.StopAt != nil && !tempKnown {
-			return "", "Waiting for the outdoor sensor before starting."
+		if s.OutdoorControl && s.StopAt != nil && !outdoorReady {
+			return "", "Waiting for a stable outdoor temperature reading before starting."
 		}
 		return Start, "At least one thermostat is calling for heat."
 	}
-	if !c.seenThermostat {
-		return "", "Waiting for the first thermostat action."
-	}
-	if waiting {
-		return "", "Waiting for a missing thermostat to return."
+	if !zonesReady {
+		return "", "Holding boiler power while waiting for all selected thermostats to report stable demand."
 	}
 	if now.Sub(c.idleSince) < 10*time.Second {
 		return "", "Checking that heat demand has ended."
@@ -537,7 +546,9 @@ func (c *Control) apply(ctx context.Context) {
 	c.operation.Lock()
 	defer c.operation.Unlock()
 	c.mu.Lock()
-	cmd, _ := c.plan(time.Now())
+	plannedAt := time.Now()
+	c.reportZoneDemand(plannedAt)
+	cmd, _ := c.plan(plannedAt)
 	c.mu.Unlock()
 	if cmd.key == "" {
 		return

@@ -286,7 +286,7 @@ function heatingZones(data, updateDraft) {
   },'heating-quiet');
   const advanced = dom('details',{class:'heating-advanced'},
     dom('summary',{},'Advanced Settings'),dom('div',{class:'heating-advanced-body'},
-      dom('div',{class:'heating-field-pair'},heatingField('Dropout grace (seconds)',grace),heatingField('Minimum cycle (seconds)',cycle)),
+      dom('div',{class:'heating-field-pair'},heatingField('Input recovery grace (seconds)',grace),heatingField('Minimum cycle (seconds)',cycle)),
       heatingField('MQTT discovery prefix',prefix),
       dom('p',{class:'heating-hint'},'Clear selections that use the old prefix here and in Outdoor Climate before changing it.'),
       clear));
