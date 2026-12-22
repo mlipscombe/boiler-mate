@@ -30,6 +30,15 @@ const groups = {
   system: ['System', 'Controller information and service settings.', [['misc','Controller','controller'], ['manual','Service','service']]],
 };
 const readingGroups = ['operating_data','advanced_data','home_assistant'];
+// The controller can retain its last firing output in advanced_data while off.
+// Keep those raw readings in Live Data, but use operating history for display and CSV.
+const powerSeries = new Map([
+  ['advanced_data.boiler_power_actual','operating_data.power_pct'],
+  ['advanced_data.boiler_power_kw','operating_data.power_kw'],
+]);
+function displaySignals(keys) {
+  return [...new Set(keys.map(key=>powerSeries.get(key) ?? key))];
+}
 const readingAliases = {
   o2_corr_low:'corr_low',o2_corr_medium:'corr_medium',o2_corr_high:'corr_high',clouds:'cloud_level',
 };
@@ -43,7 +52,7 @@ const labels = {
   dhw_temp: ['DHW temperature','°C'], dhw_ref: ['DHW target temperature','°C'], dhw_valve_state: ['DHW output',''],
   oxygen: ['Oxygen','%'], oxygen_ref: ['Oxygen target','%'],
   corr_low: ['O2 low regulation','%'], corr_medium: ['O2 mid regulation','%'], corr_high: ['O2 high regulation','%'],
-  power_kw: ['Power output','kW'], power_pct: ['Power','%'], photo_level: ['Photo sensor (light)','%'],
+  power_kw: ['Burner output','kW'], power_pct: ['Burner power','%'], photo_level: ['Photo sensor (light)','%'],
   fan_speed: ['Fan speed','%'], internet_uptime: ['Online time','%'], flow1: ['Flow','L/h'],
   content: ['Pellets remaining','kg'], distance: ['Distance to pellets','cm'], pressure: ['Air pressure','bar'],
   auger_capacity: ['Auger capacity','g'], kw_min: ['Power 10%','kW'], kw_max: ['Power 100%','kW'],
@@ -67,7 +76,7 @@ const labels = {
   boiler_setpoint: ['Wanted boiler temp.','°C'], boiler_diff: ['Boiler difference','°C'], boiler_diffsum: ['Boiler diff sum','°C'],
   boiler_gain_i: ['Power gain I',''], boiler_gain_p: ['Power gain P',''],
   boiler_part_i: ['Boiler power gain I','%'], boiler_part_p: ['Boiler power gain P','%'],
-  boiler_power_actual: ['Actual boiler power','%'], boiler_power_kw: ['Boiler power','kW'], boiler_power_total: ['Total boiler power','%'],
+  boiler_power_actual: ['Controller power (retained when off)','%'], boiler_power_kw: ['Controller output (retained when off)','kW'], boiler_power_total: ['Total boiler power','%'],
   dhw_boiler_setpoint: ['Wanted DHW boiler temp.','°C'], dhw_diff: ['DHW difference','°C'], dhw_diffsum: ['DHW diff sum','°C'],
   dhw_gain_i: ['DHW gain I',''], dhw_gain_p: ['DHW gain P',''],
   dhw_part_i: ['DHW power gain I','%'], dhw_part_p: ['DHW power gain P','%'],
@@ -107,10 +116,10 @@ let lastDesktopNotice = null;
 let pushSetup = null;
 let pushSubscription = null;
 let noticeFilter = saved('noticeFilter', ['alarm','info','connection','fuel']);
-let chosenSignals = saved('signals',['operating_data.boiler_temp','operating_data.boiler_ref']);
+let chosenSignals = displaySignals(saved('signals',['operating_data.boiler_temp','operating_data.boiler_ref']));
 const defaultOverviewReadings = ['operating_data.external_temp','operating_data.air_flow'];
 const outdoorReadings = new Set(['external_temp','outdoor_temp']);
-let chosenMetrics = saved('metrics',defaultOverviewReadings)
+let chosenMetrics = displaySignals(saved('metrics',defaultOverviewReadings))
   .filter(key=>!combustionReadings.has(readingName(key)));
 
 function dom(tag, attrs = {}, ...children) {
@@ -583,6 +592,7 @@ function measurementKeys(selected) {
   for (const key of Object.keys(status.haSignals ?? {})) keys.add(key);
   const selectedNames = new Set(selected.map(readingName));
   for (const key of liveReadingKeys()) {
+    if (powerSeries.has(key)) continue;
     const name = readingName(key);
     if (!selectedNames.has(name) && typeof signal(key)==='number' && !['time','state','substate'].includes(name)) keys.add(key);
   }
@@ -1516,7 +1526,7 @@ function renderPage() {
   else if (page==='charts') {
     const query = new URLSearchParams(parameters);
     const signals = query.getAll('series').filter(key=>/^[a-z0-9_.]{1,100}$/.test(key));
-    charts(token,[...new Set(signals)].slice(0,8),query.get('zone'));
+    charts(token,displaySignals(signals).slice(0,8),query.get('zone'));
   }
   else if (page==='consumption') {
     if(section==='ledger')pelletLedgerPage(token);
